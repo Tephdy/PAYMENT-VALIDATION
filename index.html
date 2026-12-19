@@ -1,0 +1,1435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Payment Validation & Receipt OCR System</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tesseract.js v5 for Client-Side Receipt OCR -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/png" href="img/logo.png" />
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      font-family: 'Inter', sans-serif;
+    }
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      width: 100%;
+      overflow: hidden;
+      background: #e2e8f0;
+    }
+    .app-header { background: #17643b; }
+    .action-button { color: #334155; transition: background-color .15s, color .15s; }
+    .action-button:hover { background: #f1f5f9; color: #166534; }
+    .property-tab { white-space: nowrap; border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; }
+    .property-tab:hover { background: #f0fdf4; border-color: #86efac; }
+    .property-tab.active { border-color: #0284c7; background: #e0f2fe; color: #0369a1; font-weight: 600; }
+
+    .dashboard-layout {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: 1px;
+      background: #cbd5e1;
+    }
+    @media (min-width: 1024px) {
+      .dashboard-layout {
+        grid-template-columns: 360px minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr);
+      }
+      #paymentPanel { grid-column: 1; grid-row: 1; }
+      #ledgerSection { grid-column: 2; grid-row: 1; }
+    }
+
+    #paymentPanel {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: #ffffff;
+      overflow-y: auto;
+    }
+    #paymentForm {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      justify-content: space-between;
+    }
+    #paymentForm label { font-size: 10px; }
+    #paymentForm input, #paymentForm select { border-radius: 5px; font-size: 11px; padding: 5px 8px; }
+    #paymentForm input[type="date"] { min-height: 29px; }
+
+    #ledgerSection {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+      background: #ffffff;
+    }
+    #ledgerTableScroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+    }
+
+    .editable-cell {
+      cursor: text;
+      transition: background-color .12s, box-shadow .12s;
+    }
+    .editable-cell:hover {
+      background-color: #f0fdf4;
+      box-shadow: inset 0 0 0 1px #86efac;
+    }
+    .editable-cell.editing {
+      padding: 2px 4px;
+      background-color: #ffffff;
+      box-shadow: inset 0 0 0 2px #0284c7;
+    }
+    .editable-cell.saving {
+      opacity: 0.6;
+      pointer-events: none;
+    }
+    .cell-editor {
+      width: 100%;
+      min-width: 72px;
+      border: 0;
+      background: transparent;
+      font-size: 11px;
+      font-family: inherit;
+      color: #0f172a;
+      outline: none;
+    }
+
+    .scan-line {
+      position: absolute;
+      width: 100%;
+      height: 3px;
+      background: linear-gradient(90deg, transparent, #22c55e, transparent);
+      animation: scan 1.8s linear infinite;
+    }
+    @keyframes scan {
+      0% { top: 0%; }
+      50% { top: 98%; }
+      100% { top: 0%; }
+    }
+  </style>
+</head>
+<body class="text-slate-800">
+  <div class="app-shell">
+
+    <!-- Top Header -->
+    <header class="app-header shrink-0 text-white">
+      <div class="flex h-10 w-full items-center justify-between gap-3 px-3">
+        <div class="flex min-w-0 items-center gap-2">
+          <div class="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-white/15 text-xs font-bold tracking-wide">PV</div>
+          <h1 class="truncate text-xs sm:text-sm font-semibold">Payment Validation & Receipt Management</h1>
+          <span class="hidden rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-medium sm:inline">Multi-Property</span>
+        </div>
+        <div class="flex shrink-0 items-center gap-2 text-[10px]">
+          <span id="headerClock" class="hidden font-mono text-green-100 sm:inline"></span>
+          <span id="connectionBadge" class="rounded border border-green-300/30 bg-green-900/30 px-2 py-0.5 text-green-100">Set GAS URL in JS</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Ribbon / Quick Actions -->
+    <div class="shrink-0 border-b border-slate-300 bg-white">
+      <div class="flex w-full items-center gap-1 overflow-x-auto px-2 py-1">
+        <button type="button" id="uploadReceiptBtn" class="action-button flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px]">
+          <svg class="h-3.5 w-3.5 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+          <span class="font-medium">Upload Receipt (OCR)</span>
+        </button>
+        <button type="button" id="refreshLedgerBtn" class="action-button flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px]">
+          <svg class="h-3.5 w-3.5 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h5M20 20v-5h-5M5.6 9A7 7 0 0118 6l2 3M4 15l2 3a7 7 0 0012.4-3"/></svg>
+          <span class="font-medium">Refresh Records</span>
+        </button>
+        <div class="mx-1 h-5 border-l border-slate-200"></div>
+        <button type="button" id="resetFormBtn" class="action-button flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px]">
+          <svg class="h-3.5 w-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M10 11v6m4-6v6M5 7l1 13h12l1-13M9 7V4h6v3"/></svg>
+          <span class="font-medium">Reset Form</span>
+        </button>
+        <p class="ml-auto hidden pr-2 text-[10px] text-slate-400 md:block">Click any cell (including OR #) to edit · Enter to save · Esc to cancel</p>
+      </div>
+    </div>
+
+    <!-- Main Full-Screen Split Workspace -->
+    <main class="dashboard-layout">
+
+      <!-- LEFT PANEL: Payment Entry Form -->
+      <section id="paymentPanel">
+        <form id="paymentForm" class="p-3 space-y-2.5">
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between border-b border-slate-200 pb-2">
+              <h2 class="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-700">
+                <svg class="h-4 w-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                New Payment Entry
+              </h2>
+              <span id="ocrBadge" class="hidden rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-semibold text-emerald-700">Receipt read</span>
+            </div>
+
+            <!-- Receipt Upload Dropzone -->
+            <div>
+              <div class="flex items-center gap-2">
+                <label id="dropzone" for="receiptInput" class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border border-dashed border-slate-300 bg-slate-50 px-2.5 py-2 transition hover:border-emerald-500 hover:bg-emerald-50/40">
+                  <svg class="h-4 w-4 shrink-0 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+                  <span class="min-w-0 flex-1">
+                    <span class="block text-[10px] font-semibold text-slate-700">Upload or drop receipt</span>
+                    <span class="block text-[9px] text-slate-500">GCash, Maya, BDO · JPG or PNG</span>
+                  </span>
+                  <input id="receiptInput" type="file" accept="image/*" class="hidden" />
+                </label>
+                <button type="button" id="clearReceiptBtn" class="hidden shrink-0 text-[10px] font-semibold text-rose-600 hover:underline">Clear</button>
+              </div>
+
+              <div id="previewContainer" class="relative mt-2 hidden overflow-hidden rounded-md border border-slate-300 bg-slate-900">
+                <img id="receiptPreview" src="" alt="Receipt Preview" class="mx-auto max-h-28 w-full object-contain" />
+                <div id="scanOverlay" class="absolute inset-0 hidden flex-col items-center justify-center bg-slate-900/75 text-white">
+                  <div class="scan-line"></div>
+                  <div class="mb-1 h-5 w-5 animate-spin rounded-full border-b-2 border-white"></div>
+                  <p id="ocrStatusText" class="text-[10px] font-medium">Scanning receipt...</p>
+                  <p id="ocrProgressText" class="mt-0.5 text-[9px] text-slate-300">0%</p>
+                </div>
+              </div>
+
+              <div id="rawOcrBox" class="mt-1.5 hidden">
+                <details open class="rounded border border-slate-200 bg-slate-50 p-1.5 text-[10px]">
+                  <summary class="cursor-pointer font-medium text-slate-600">View extracted OCR text</summary>
+                  <pre id="rawOcrText" class="mt-1.5 max-h-24 overflow-y-auto whitespace-pre-wrap font-mono text-[9px] text-slate-600"></pre>
+                </details>
+              </div>
+            </div>
+
+            <!-- Manual Tenant & Property Section -->
+            <div class="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-2">
+              <p class="text-[9px] font-bold uppercase tracking-wider text-slate-500">Tenant & Property</p>
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label class="mb-0.5 block font-medium text-slate-600">Property *</label>
+                  <select id="propertySelect" required class="w-full border border-slate-300 bg-white outline-none focus:border-emerald-500">
+                    <option value="">Select Property...</option>
+                    <option value="ECO 1">ECO 1</option>
+                    <option value="ECO 2">ECO 2</option>
+                    <option value="GREEN">GREEN</option>
+                    <option value="HOMEY">HOMEY</option>
+                    <option value="ADI">ADI</option>
+                    <option value="KALAYAAN">KALAYAAN</option>
+                    <option value="PLEASANT">PLEASANT</option>
+                    <option value="DREAM">DREAM</option>
+                    <option value="PENTHAUZ">PENTHAUZ</option>
+                    <option value="BED & BATH">BED & BATH</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label class="mb-0.5 block font-medium text-slate-600">Unit *</label>
+                  <input type="text" id="unitInput" required placeholder="e.g. 2A, 305" class="w-full border border-slate-300 bg-white uppercase outline-none focus:border-emerald-500" />
+                </div>
+
+                <div class="col-span-2">
+                  <label class="mb-0.5 block font-medium text-slate-600">Tenant Name *</label>
+                  <input type="text" id="nameInput" required placeholder="Full Name" class="w-full border border-slate-300 bg-white uppercase outline-none focus:border-emerald-500" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Extracted Fields -->
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="mb-0.5 block font-medium text-slate-600">
+                  Payment Date * <span class="text-[9px] font-semibold text-emerald-600">(OCR)</span>
+                </label>
+                <input type="date" id="dateInput" required class="w-full border border-slate-300 bg-white outline-none focus:border-emerald-500" />
+              </div>
+
+              <div>
+                <label class="mb-0.5 block font-medium text-slate-600">Mode of Payment *</label>
+                <select id="modeInput" required class="w-full border border-slate-300 bg-white outline-none focus:border-emerald-500">
+                  <option value="BDO 1265">BDO 1265</option>
+                  <option value="BDO 1281">BDO 1281</option>
+                  <option value="BDO 1303">BDO 1303</option>
+                  <option value="BDO 6845">BDO 6845</option>
+                  <option value="GCASH 2727">GCASH 2727</option>
+                  <option value="GCASH 8050">GCASH 8050</option>
+                  <option value="GCASH 0491">GCASH 0491</option>
+                  <option value="MAYA 2727">MAYA 2727</option>
+                </select>
+              </div>
+
+              <div class="col-span-2">
+                <label class="mb-0.5 block font-medium text-slate-600">
+                  Reference # * <span class="text-[9px] font-semibold text-emerald-600">(OCR · Last 4)</span>
+                </label>
+                <input type="text" id="refInput" required placeholder="e.g. 5712" class="w-full border border-slate-300 bg-white font-mono uppercase outline-none focus:border-emerald-500" />
+              </div>
+            </div>
+
+            <!-- Billing & Amounts -->
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="mb-0.5 block font-medium text-slate-600">Total Due *</label>
+                <input type="number" step="0.01" id="totalAmountInput" required placeholder="0.00" class="w-full border border-slate-300 bg-white outline-none focus:border-emerald-500" />
+              </div>
+
+              <div>
+                <label class="mb-0.5 block font-medium text-slate-600">
+                  Amount Paid * <span class="text-[9px] font-semibold text-emerald-600">(OCR)</span>
+                </label>
+                <input type="number" step="0.01" id="amountPaidInput" required placeholder="0.00" class="w-full border border-emerald-400 bg-emerald-50/60 font-semibold text-emerald-900 outline-none focus:border-emerald-600" />
+              </div>
+
+              <div class="col-span-2 flex items-center justify-between rounded border border-slate-200 bg-slate-100 px-2.5 py-1">
+                <label class="font-semibold text-slate-600">Remaining Balance</label>
+                <input type="number" step="0.01" id="balanceInput" readonly value="0.00" class="w-28 border-0 bg-transparent text-right text-xs font-bold text-slate-800 outline-none" />
+              </div>
+            </div>
+
+            <!-- Purpose & Remarks -->
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="mb-0.5 block font-medium text-slate-600">Purpose *</label>
+                <input type="text" id="purposeInput" required placeholder="e.g. Monthly Rent" class="w-full border border-slate-300 bg-white outline-none focus:border-emerald-500" />
+              </div>
+
+              <div>
+                <label class="mb-0.5 block font-medium text-slate-600">Remarks</label>
+                <input type="text" id="remarksInput" placeholder="e.g. Validated via GCash" class="w-full border border-slate-300 bg-white outline-none focus:border-emerald-500" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Alert & Submit Anchored at Bottom -->
+          <div class="space-y-2 pt-2">
+            <div id="alertBox" class="hidden rounded p-2 text-xs font-medium"></div>
+            <button type="submit" id="submitBtn" class="flex w-full items-center justify-center gap-2 rounded-md bg-emerald-600 px-3 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60">
+              <span>Validate & Save Payment</span>
+              <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <!-- RIGHT PANEL: Full-Height Ledger -->
+      <section id="ledgerSection">
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
+          <div class="flex items-center gap-2">
+            <h3 class="text-xs font-bold uppercase tracking-wide text-slate-700">Validated Payments Ledger</h3>
+            <span id="recordCount" class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 border border-emerald-200">No property selected</span>
+            <span id="cellSaveStatus" class="text-[10px] text-slate-400"></span>
+          </div>
+          <label class="relative w-64 max-w-full">
+            <svg class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" stroke-width="2"/><path stroke-linecap="round" stroke-width="2" d="m16 16 4 4"/></svg>
+            <input id="ledgerSearch" type="search" placeholder="Search OR #, tenant, unit, reference..." class="w-full rounded border border-slate-300 bg-slate-50 py-1 pl-7 pr-2 text-[11px] outline-none focus:border-emerald-500 focus:bg-white" />
+          </label>
+        </div>
+
+        <!-- Property Tabs Bar -->
+        <div id="propertyTabs" class="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-slate-50 px-3 py-1.5"></div>
+
+        <!-- Full-Height Scrollable Table -->
+        <div id="ledgerTableScroll">
+          <table class="w-full min-w-[1120px] border-collapse text-left text-[11px]">
+            <thead class="sticky top-0 z-10 bg-slate-100 shadow-[0_1px_0_0_#cbd5e1]">
+              <tr class="uppercase text-[10px] text-slate-600">
+                <th class="whitespace-nowrap px-3 py-2 font-semibold">OR #</th>
+                <th class="whitespace-nowrap px-3 py-2 font-semibold">Tenant</th>
+                <th class="whitespace-nowrap px-3 py-2 font-semibold">Unit</th>
+                <th class="whitespace-nowrap px-3 py-2 font-semibold">Payment Date</th>
+                <th class="whitespace-nowrap px-3 py-2 font-semibold">Mode</th>
+                <th class="whitespace-nowrap px-3 py-2 font-semibold">Reference #</th>
+                <th class="whitespace-nowrap px-3 py-2 font-semibold">Purpose</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-semibold">Total</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-semibold">Paid</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-semibold">Balance</th>
+                <th class="whitespace-nowrap px-3 py-2 font-semibold">Remarks</th>
+              </tr>
+            </thead>
+            <tbody id="ledgerBody" class="divide-y divide-slate-200">
+              <tr>
+                <td colspan="11" class="py-10 text-center text-slate-400">Select a property tab above to view records.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Bottom Status Bar -->
+        <div class="flex shrink-0 items-center justify-between border-t border-slate-200 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
+          <span id="ledgerFooter">Waiting for a property selection</span>
+          <span>Google Sheets Live Sync</span>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // CONFIGURATION: Paste your deployed Google Apps Script Web App URL below
+    // =========================================================================
+    const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbwACMtTPrPb05U7KBczSwrbOhkvq3lgJ-72egCmaUiMVKs-ybCpdp98CBhFYhuJWX0E/exec";
+
+    // DOM Elements
+    const receiptInput = document.getElementById("receiptInput");
+    const dropzone = document.getElementById("dropzone");
+    const previewContainer = document.getElementById("previewContainer");
+    const receiptPreview = document.getElementById("receiptPreview");
+    const scanOverlay = document.getElementById("scanOverlay");
+    const ocrStatusText = document.getElementById("ocrStatusText");
+    const ocrProgressText = document.getElementById("ocrProgressText");
+    const rawOcrBox = document.getElementById("rawOcrBox");
+    const rawOcrText = document.getElementById("rawOcrText");
+    const clearReceiptBtn = document.getElementById("clearReceiptBtn");
+    const ocrBadge = document.getElementById("ocrBadge");
+
+    const propertySelect = document.getElementById("propertySelect");
+    const unitInput = document.getElementById("unitInput");
+    const nameInput = document.getElementById("nameInput");
+    const dateInput = document.getElementById("dateInput");
+    const refInput = document.getElementById("refInput");
+    const modeInput = document.getElementById("modeInput");
+    const totalAmountInput = document.getElementById("totalAmountInput");
+    const amountPaidInput = document.getElementById("amountPaidInput");
+    const balanceInput = document.getElementById("balanceInput");
+    const purposeInput = document.getElementById("purposeInput");
+    const remarksInput = document.getElementById("remarksInput");
+    const alertBox = document.getElementById("alertBox");
+    const paymentForm = document.getElementById("paymentForm");
+    const submitBtn = document.getElementById("submitBtn");
+    const ledgerBody = document.getElementById("ledgerBody");
+    const connectionBadge = document.getElementById("connectionBadge");
+    const propertyTabs = document.getElementById("propertyTabs");
+    const ledgerSearch = document.getElementById("ledgerSearch");
+    const recordCount = document.getElementById("recordCount");
+    const cellSaveStatus = document.getElementById("cellSaveStatus");
+    const ledgerFooter = document.getElementById("ledgerFooter");
+
+    let currentRecords = [];
+
+    if (GAS_WEB_APP_URL.startsWith("https://script.google.com/")) {
+      connectionBadge.textContent = "Connected to Google Sheets";
+      connectionBadge.className = "rounded border border-emerald-300/40 bg-emerald-950/40 px-2 py-0.5 text-emerald-200";
+      loadPropertyTabs();
+    }
+
+    function updateHeaderClock() {
+      document.getElementById("headerClock").textContent = new Intl.DateTimeFormat("en-PH", {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: "Asia/Manila"
+      }).format(new Date());
+    }
+    updateHeaderClock();
+    setInterval(updateHeaderClock, 60000);
+
+    document.getElementById("uploadReceiptBtn").addEventListener("click", () => receiptInput.click());
+
+    function parseMoney(val) {
+      if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+      if (!val) return 0;
+      const cleaned = String(val).replace(/[₱,\sA-Za-z]/g, "");
+      const num = parseFloat(cleaned);
+      return Number.isFinite(num) ? num : 0;
+    }
+
+    function formatPeso(val) {
+      return `₱${parseMoney(val).toLocaleString("en-PH", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      })}`;
+    }
+
+    function normalizeDateValue(val) {
+      if (!val) return "";
+      const str = String(val).trim();
+      const isoPrefix = str.match(/^(\d{4}-\d{2}-\d{2})/);
+      if (isoPrefix) return isoPrefix[1];
+      const parsed = new Date(str);
+      if (!Number.isNaN(parsed.getTime())) {
+        return new Intl.DateTimeFormat("en-CA", {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          timeZone: "Asia/Manila"
+        }).format(parsed);
+      }
+      return str;
+    }
+
+    function escapeHtml(val) {
+      return String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function isHeaderOrEmptyRecord(r) {
+      const orNum = String(r.orNumber || "").trim();
+      const name = String(r.name || "").trim();
+      const unit = String(r.unit || "").trim();
+      const dateStr = String(r.dateOfPayment || "").trim();
+      const mode = String(r.modeOfPayment || "").trim();
+      const ref = String(r.referenceNumber || "").trim();
+      const purpose = String(r.purpose || "").trim();
+      const remarks = String(r.remarks || "").trim();
+      const totalRaw = String(r.totalAmount ?? "").trim();
+      const paidRaw = String(r.amountPaid ?? "").trim();
+      const balRaw = String(r.balance ?? "").trim();
+
+      const upperName = name.toUpperCase();
+      const upperUnit = unit.toUpperCase();
+      const upperTotal = totalRaw.toUpperCase();
+      const upperPaid = paidRaw.toUpperCase();
+
+      if (
+        (upperName === "NAME" || upperName === "TENANT") &&
+        upperUnit === "UNIT" &&
+        (upperTotal.includes("TOTAL") || upperPaid.includes("AMOUNT"))
+      ) {
+        return true;
+      }
+
+      const hasAnyText = Boolean(orNum || name || unit || dateStr || mode || ref || purpose || remarks);
+      const hasAnyAmount =
+        parseMoney(totalRaw) !== 0 ||
+        parseMoney(paidRaw) !== 0 ||
+        parseMoney(balRaw) !== 0;
+
+      return !hasAnyText && !hasAnyAmount;
+    }
+
+    function updateBalance() {
+      const total = parseFloat(totalAmountInput.value) || 0;
+      const paid = parseFloat(amountPaidInput.value) || 0;
+      const bal = Math.max(0, total - paid);
+      balanceInput.value = bal.toFixed(2);
+    }
+    totalAmountInput.addEventListener("input", updateBalance);
+    amountPaidInput.addEventListener("input", updateBalance);
+
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("border-emerald-500", "bg-emerald-50");
+    });
+    dropzone.addEventListener("dragleave", () => {
+      dropzone.classList.remove("border-emerald-500", "bg-emerald-50");
+    });
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("border-emerald-500", "bg-emerald-50");
+      if (e.dataTransfer.files.length) {
+        handleReceiptFile(e.dataTransfer.files[0]);
+      }
+    });
+    receiptInput.addEventListener("change", (e) => {
+      if (e.target.files.length) {
+        handleReceiptFile(e.target.files[0]);
+      }
+    });
+
+    clearReceiptBtn.addEventListener("click", () => {
+      receiptInput.value = "";
+      previewContainer.classList.add("hidden");
+      rawOcrBox.classList.add("hidden");
+      clearReceiptBtn.classList.add("hidden");
+      ocrBadge.classList.add("hidden");
+    });
+
+    function clearFormFields(preserveProperty = false) {
+      const savedProperty = preserveProperty ? propertySelect.value : "";
+      paymentForm.reset();
+      if (preserveProperty && savedProperty) {
+        propertySelect.value = savedProperty;
+      }
+      renderPropertyTabs();
+      balanceInput.value = "0.00";
+      clearReceiptBtn.click();
+    }
+
+    async function preprocessImageForOcr(dataUrl, maxWidth = 1400) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL("image/jpeg", 0.92));
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+      });
+    }
+
+    async function handleReceiptFile(file) {
+      const reader = new FileReader();
+      reader.onload = async (e) => {
+        const rawDataUrl = e.target.result;
+        receiptPreview.src = rawDataUrl;
+        previewContainer.classList.remove("hidden");
+        clearReceiptBtn.classList.remove("hidden");
+        scanOverlay.classList.remove("hidden");
+        scanOverlay.classList.add("flex");
+
+        let worker = null;
+        try {
+          const ocrInput = await preprocessImageForOcr(rawDataUrl);
+
+          worker = await Tesseract.createWorker("eng", 1, {
+            logger: (m) => {
+              if (m.status === "recognizing text") {
+                ocrStatusText.textContent = "Extracting receipt details...";
+                ocrProgressText.textContent = `${Math.round(m.progress * 100)}%`;
+              } else {
+                ocrStatusText.textContent = m.status;
+              }
+            }
+          });
+
+          const { data } = await worker.recognize(ocrInput);
+          const text = data?.text || "";
+
+          rawOcrText.textContent = text;
+          rawOcrBox.classList.remove("hidden");
+
+          parseReceiptText(text);
+          ocrBadge.classList.remove("hidden");
+        } catch (err) {
+          console.error("OCR Error:", err);
+          const detail = err?.message ? ` (${err.message})` : "";
+          showAlert(`OCR failed to read image${detail}. Please enter details manually.`, "error");
+        } finally {
+          if (worker) {
+            try {
+              await worker.terminate();
+            } catch (termErr) {
+              console.warn("Tesseract terminate warning:", termErr);
+            }
+          }
+          scanOverlay.classList.add("hidden");
+          scanOverlay.classList.remove("flex");
+        }
+      };
+      reader.onerror = () => {
+        showAlert("Could not read the selected image file.", "error");
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function cleanRefCandidate(rawSegment) {
+      if (!rawSegment) return null;
+
+      // Keep only the first line so we never bleed into "maya" / "Get help"
+      const firstLine = String(rawSegment).split("\n")[0];
+
+      const cutAtDate = firstLine
+        .replace(/\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*$/i, "")
+        .replace(/\b(?:am|pm|maya|get\s*help|share|completed)\b.*$/i, "")
+        .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b.*$/, "")
+        .replace(/\b\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}\b.*$/, "")
+        .replace(/\b\d{1,2}[-\/.]\d{1,2}[-\/.]\d{2,4}\b.*$/, "");
+
+      const normalized = cutAtDate
+        .replace(/[–—−~]/g, "-")
+        .replace(/[ \t]*-[ \t]*/g, "-");
+
+      // Match spaced/alphanumeric IDs like "0569 7031 759F" (horizontal spaces only)
+      const spacedAlphaNum = normalized.match(/\b([A-Z0-9]{2,}(?:[ \t]+[A-Z0-9]{2,}){1,4})\b/i);
+      if (spacedAlphaNum) {
+        const compactSpaced = spacedAlphaNum[1].replace(/[^A-Z0-9]/gi, "").toUpperCase();
+        // Must contain digits so words like "GET HELP" are never matched
+        if (compactSpaced.length >= 6 && /\d/.test(compactSpaced)) {
+          return compactSpaced.slice(-4);
+        }
+      }
+
+      const refMatch = normalized.match(/\b([A-Z0-9]{2,}(?:-[A-Z0-9]+){2,}|[A-Z0-9]{4,24})\b/i);
+      if (!refMatch) return null;
+
+      const rawRef = refMatch[1].toUpperCase();
+      const compact = rawRef.replace(/[^A-Z0-9]/g, "");
+      if (!/\d/.test(compact)) return null;
+      if (/^(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\d{1,4}$/.test(compact)) {
+        return null;
+      }
+
+      if (rawRef.includes("-")) {
+        const parts = rawRef.split("-").filter(Boolean);
+        const lastPart = parts[parts.length - 1] || "";
+        const lastDigits = lastPart.replace(/[^A-Z0-9]/g, "");
+        if (lastDigits.length >= 4 && /\d/.test(lastDigits)) return lastDigits.slice(-4);
+      }
+
+      return compact.length >= 4 ? compact.slice(-4) : null;
+    }
+
+    function extractReferenceNumber(text) {
+      const cleanText = text.replace(/\r/g, "");
+      const lines = cleanText.split("\n").map(l => l.trim()).filter(Boolean);
+
+      const isNoiseLine = (line) =>
+        /^(?:status|transfer\s*details|sent\s*via|purpose|from|to|amount|thank\s*you)\b/i.test(line);
+
+      // 0. BDO Cash Transaction Slip: prioritize "Dep Ref Fee:" (handles same-line, next-line, and OCR noise)
+      const depRefLabelRegex = /dep\s*r[ea]f\s*f[ea]e\s*[:\-=#.]*\s*(.*)$/i;
+      for (let i = 0; i < lines.length; i++) {
+        const match = lines[i].match(depRefLabelRegex);
+        if (match) {
+          const candidateLine = (match[1] || "").trim() || [lines[i + 1], lines[i + 2]].filter(Boolean).join(" ");
+          const cleanedLine = candidateLine
+            .replace(/\b(?:till\s*cash|device\s*cash|total\s*cash|override\s*id|host\s*accepted)\b.*$/i, "")
+            .trim();
+
+          const codeMatch = cleanedLine.match(/\b([S5]?\d{4})\b/i);
+          if (codeMatch && codeMatch[1]) {
+            return codeMatch[1].replace(/\D/g, "").slice(-4);
+          }
+
+          const tokens = cleanedLine.split(/\s+/).filter(Boolean);
+          const lastToken = tokens[tokens.length - 1] || "";
+          const candidate = cleanRefCandidate(lastToken) || cleanRefCandidate(cleanedLine);
+          if (candidate) return candidate;
+        }
+      }
+
+      // 0-fallback. Direct BDO Cash Slip code pattern (e.g., "503 164 S5145") even if label got garbled
+      const bdoSlipCodeMatch = cleanText.match(/\b\d{3}\s+\d{3}\s+([S5]?\d{4})\b/i);
+      if (bdoSlipCodeMatch && bdoSlipCodeMatch[1]) {
+        return bdoSlipCodeMatch[1].replace(/\D/g, "").slice(-4);
+      }
+
+      // 0a. Prioritize "Instapay Reference Number" (e.g., 644305 -> 4305)
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const instaMatch = line.match(/^instapay\s*ref(?:erence)?\.?\s*(?:no\.?|number|num|id|#)?\s*[:\-=#.]*\s*(.*)$/i);
+        if (instaMatch) {
+          const inlineVal = (instaMatch[1] || "").trim();
+          if (inlineVal && !isNoiseLine(inlineVal)) {
+            const candidate = cleanRefCandidate(inlineVal);
+            if (candidate) return candidate;
+          }
+          if (lines[i + 1] && !isNoiseLine(lines[i + 1])) {
+            const candidate = cleanRefCandidate(lines[i + 1]);
+            if (candidate) return candidate;
+          }
+        }
+      }
+
+      // 0b. Primary "Reference Number" fallback (e.g., UB689747 -> 9747)
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/instapay\s*ref/i.test(line)) continue;
+
+        const primaryMatch = line.match(/^reference\s*(?:no\.?|number|num|id|#)?\s*[:\-=#.]*\s*(.*)$/i);
+        if (primaryMatch) {
+          const inlineVal = (primaryMatch[1] || "").trim();
+          if (inlineVal && !isNoiseLine(inlineVal)) {
+            const candidate = cleanRefCandidate(inlineVal);
+            if (candidate) return candidate;
+          }
+          if (lines[i + 1] && !isNoiseLine(lines[i + 1])) {
+            const candidate = cleanRefCandidate(lines[i + 1]);
+            if (candidate) return candidate;
+          }
+        }
+      }
+
+      const refIdMatch = cleanText.match(/reference[ \t]*id[ \t]*[:\-=#.]*[ \t]*([A-Z0-9][A-Z0-9 \t]{5,24})/i);
+      if (refIdMatch && refIdMatch[1]) {
+        const candidate = cleanRefCandidate(refIdMatch[1]);
+        if (candidate) return candidate;
+      }
+
+      const refLabelRegex = /(?:transaction\s*ref(?:erence)?\.?\s*(?:no\.?|number|num|id|#)?|ref(?:erence)?\.?\s*(?:no\.?|number|num|id|#)?)\s*[:\-=#.]*\s*(.*)$/i;
+      const pureLabelRegex = /^(?:transaction\s*ref(?:erence)?\.?\s*(?:no\.?|number|num|id|#)?|ref(?:erence)?\.?\s*(?:no\.?|number|num|id|#)?)\s*[:\-=#.]*$/i;
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (isNoiseLine(line)) continue;
+
+        if (pureLabelRegex.test(line) && lines[i + 1] && !isNoiseLine(lines[i + 1])) {
+          const joinedNext = `${lines[i + 1]} ${lines[i + 2] || ""}`;
+          const candidate = cleanRefCandidate(joinedNext) || cleanRefCandidate(lines[i + 1]);
+          if (candidate) return candidate;
+        }
+
+        const match = line.match(refLabelRegex);
+        if (match) {
+          const afterLabel = (match[1] || "").trim();
+          const candidate = afterLabel
+            ? (cleanRefCandidate(`${afterLabel} ${lines[i + 1] || ""}`) || cleanRefCandidate(afterLabel))
+            : (lines[i + 1] && !isNoiseLine(lines[i + 1]) ? cleanRefCandidate(lines[i + 1]) : null);
+          if (candidate) return candidate;
+        }
+      }
+
+      const bdoPayMatch = cleanText.replace(/[–—−~]/g, "-").match(/\b(?:PC-)?BDOPAY[A-Z0-9-]*-(\d{4,})\b/i);
+      if (bdoPayMatch && bdoPayMatch[1]) {
+        return bdoPayMatch[1].slice(-4);
+      }
+
+      const fallbackPatterns = [
+        /\b(UB[A-Z0-9]{4,14})\b/i,
+        /\b(\d{4}\s+\d{3}\s+\d{6})\b/,
+        /\b([A-Z0-9]{4}\s+[A-Z0-9]{4}\s+[A-Z0-9]{4})\b/i,
+        /\b(\d{4,16})\b/,
+        /\b([A-Z0-9]{4,20})\b/i
+      ];
+      for (const regex of fallbackPatterns) {
+        const match = cleanText.match(regex);
+        if (match && match[1]) {
+          const candidate = cleanRefCandidate(match[1]);
+          if (candidate) return candidate;
+        }
+      }
+
+      return null;
+    }
+
+    function detectModeOfPayment(cleanText) {
+      const accountModes = new Set([
+        "BDO 1265", "BDO 1281", "BDO 1303", "BDO 6845",
+        "GCASH 2727", "GCASH 8050", "GCASH 0491", "MAYA 2727"
+      ]);
+      const accounts = ["1265", "1281", "1303", "6845", "2727", "8050", "0491"];
+
+      const normalizeSegment = (seg) =>
+        String(seg || "")
+          .replace(/[Oo]/g, "0")
+          .replace(/[lI|]/g, "1")
+          .toUpperCase();
+
+      const extractAccountSuffix = (norm) => {
+        // 1. Check long account numbers first (e.g. 011440051303 -> 1303)
+        const collapsed = norm.replace(/[^0-9A-Z]/g, "");
+        const digitRuns = collapsed.match(/\d{4,16}/g) || [];
+        for (const run of digitRuns) {
+          if (run.length >= 8) {
+            const last4 = run.slice(-4);
+            if (accounts.includes(last4)) return last4;
+          }
+        }
+
+        // 2. Masked/suffixed accounts (including OCR dots misread as e/s like "eseeseee5845")
+        const maskedClass = "[0•·.*xX\\-#+eEsS_ ]{2,}";
+        for (const acct of accounts) {
+          const suffixRegex = new RegExp(`(?:^|[^0-9]|${maskedClass})${acct}(?:$|[^0-9])`);
+          if (suffixRegex.test(norm)) return acct;
+        }
+
+        // 3. Exact 4-digit token fallback (skipping obvious years like 2026)
+        for (const run of digitRuns) {
+          if (accounts.includes(run) && run !== "2026") return run;
+        }
+
+        // 4. OCR single-digit misread fallback (e.g., "eseeseee5845" -> "6845")
+        const maskedMatch = norm.match(new RegExp(`(?:${maskedClass})(\\d{4})(?:$|[^0-9])`));
+        if (maskedMatch) {
+          const read4 = maskedMatch[1];
+          for (const acct of accounts) {
+            if (read4.slice(1) === acct.slice(1)) return acct;
+          }
+        }
+
+        return null;
+      };
+
+      const matchAccountFromSegment = (seg, defaultProvider = "") => {
+        const norm = normalizeSegment(seg);
+        const hasBdo = /\bBDO(?:\s+UNIBANK)?\b/.test(norm);
+        const hasGcash = /\bGCASH\b/.test(norm);
+        const hasMaya = /\b(?:PAYMAYA|MAYA)\b/.test(norm);
+
+        const provider = hasBdo
+          ? "BDO"
+          : hasGcash
+            ? "GCASH"
+            : hasMaya
+              ? "MAYA"
+              : defaultProvider;
+
+        const acct = extractAccountSuffix(norm);
+        if (acct && provider) {
+          const candidate = `${provider} ${acct}`;
+          if (accountModes.has(candidate)) return candidate;
+        }
+        if (acct) {
+          if (acct === "1265") return "BDO 1265";
+          if (acct === "1281") return "BDO 1281";
+          if (acct === "1303") return "BDO 1303";
+          if (acct === "6845") return "BDO 6845";
+          if (acct === "8050") return "GCASH 8050";
+          if (acct === "0491") return "GCASH 0491";
+        }
+        if (provider === "BDO") return "BDO 1265";
+        if (provider === "GCASH") return "GCASH 2727";
+        if (provider === "MAYA") return "MAYA 2727";
+        return null;
+      };
+
+      const lines = cleanText.replace(/\r/g, "").split("\n").map(l => l.trim()).filter(Boolean);
+      const transferLabelRegex = /(?:transfer\s*to|sent\s*to|paid\s*to|send\s*money\s*to|to)\s*[:\-=#.]*\s*(.*)$/i;
+      const pureTransferLabelRegex = /^(?:transfer\s*to|sent\s*to|paid\s*to|send\s*money\s*to|to)\s*[:\-=#.]*$/i;
+
+      // 1. Prioritize destination ("To" / "Transfer to") block — no hardcoded default provider
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (pureTransferLabelRegex.test(line) && lines[i + 1]) {
+          const block = lines.slice(i + 1, i + 7).join(" ");
+          const detected = matchAccountFromSegment(block);
+          if (detected) return detected;
+        }
+        const match = line.match(transferLabelRegex);
+        if (match) {
+          const block = [match[1] || "", ...lines.slice(i + 1, i + 6)].join(" ");
+          const detected = matchAccountFromSegment(block);
+          if (detected) return detected;
+        }
+      }
+
+      // 2. Direct provider + account suffix pairing anywhere in receipt
+      const normalizedFull = normalizeSegment(cleanText);
+      const fullAcct = extractAccountSuffix(normalizedFull);
+      if (fullAcct) {
+        for (const provider of ["BDO", "GCASH", "MAYA"]) {
+          const candidate = `${provider} ${fullAcct}`;
+          if (accountModes.has(candidate) && normalizedFull.includes(provider)) {
+            return candidate;
+          }
+        }
+      }
+
+      // 3. Fallback provider detection
+      const lowerText = cleanText.toLowerCase();
+      if (lowerText.includes("maya") || lowerText.includes("paymaya")) {
+        return "MAYA 2727";
+      }
+      if (lowerText.includes("bdo")) {
+        return fullAcct && accountModes.has(`BDO ${fullAcct}`) ? `BDO ${fullAcct}` : "BDO 1265";
+      }
+      if (lowerText.includes("gcash") || lowerText.includes("express send")) {
+        return fullAcct && accountModes.has(`GCASH ${fullAcct}`) ? `GCASH ${fullAcct}` : "GCASH 2727";
+      }
+
+      return null;
+    }
+
+    function parseReceiptText(text) {
+      const cleanText = text.replace(/\r/g, "");
+
+      const detectedMode = detectModeOfPayment(cleanText);
+      if (detectedMode) {
+        modeInput.value = detectedMode;
+      }
+
+      let extractedAmount = null;
+      const amountPatterns = [
+        /(?:total\s*amount\s*sent|amount\s*paid|total\s*amount|amount|sent)\s*[:\-]?\s*(?:php|p|₱)?\s*([\d,]+\.\d{2})/i,
+        /(?:php|₱)\s*([\d,]+\.\d{2})/i,
+        /\b([\d]{1,3}(?:,\d{3})+\.\d{2})\b/
+      ];
+      for (const regex of amountPatterns) {
+        const match = cleanText.match(regex);
+        if (match && match[1]) {
+          extractedAmount = parseFloat(match[1].replace(/,/g, ""));
+          break;
+        }
+      }
+      if (extractedAmount !== null && !isNaN(extractedAmount)) {
+        amountPaidInput.value = extractedAmount.toFixed(2);
+        if (!totalAmountInput.value) {
+          totalAmountInput.value = extractedAmount.toFixed(2);
+        }
+        updateBalance();
+      }
+
+      const extractedRef = extractReferenceNumber(cleanText);
+      if (extractedRef) {
+        refInput.value = extractedRef;
+      }
+
+      const parsedDate = extractDateISO(cleanText);
+      dateInput.value = parsedDate || "";
+    }
+
+    function extractDateISO(text) {
+      const cleanText = String(text || "").replace(/\r/g, "");
+      const months = {
+        jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+        jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12"
+      };
+
+      const cleanOcrDigits = (str) =>
+        String(str || "")
+          .replace(/[Oo]/g, "0")
+          .replace(/[lI|]/g, "1")
+          .trim();
+
+      const normalizeYear = (yr) => {
+        const cleaned = cleanOcrDigits(yr);
+        if (cleaned.length === 2) {
+          const n = Number(cleaned);
+          return n >= 70 ? `19${cleaned}` : `20${cleaned}`;
+        }
+        return cleaned;
+      };
+
+      const toISODate = (year, month, day) => {
+        const y = Number(normalizeYear(year));
+        const m = Number(cleanOcrDigits(month));
+        const d = Number(cleanOcrDigits(day));
+        if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return null;
+        const dt = new Date(Date.UTC(y, m - 1, d));
+        if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+          return null;
+        }
+        return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      };
+
+      const scanSegmentForDate = (segment, allowNumericFallback = false) => {
+        if (!segment) return null;
+        const s = segment.replace(/\r/g, " ");
+
+        // Month-name formats (MDY & DMY)
+        const mdyText = s.match(/\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[a-z]*\.?\s+([0-9OlI|]{1,2})(?:st|nd|rd|th)?,?\s*['’]?\s*([0-9OlI|]{4})\b/i);
+        if (mdyText) {
+          const m = months[mdyText[1].toLowerCase().slice(0, 3)];
+          const date = toISODate(mdyText[3], m, mdyText[2]);
+          if (date) return date;
+        }
+
+        const dmyText = s.match(/\b([0-9OlI|]{1,2})(?:st|nd|rd|th)?\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[a-z]*\.?,?\s*['’]?\s*([0-9OlI|]{4})\b/i);
+        if (dmyText) {
+          const m = months[dmyText[2].toLowerCase().slice(0, 3)];
+          const date = toISODate(dmyText[3], m, dmyText[1]);
+          if (date) return date;
+        }
+
+        // ISO format (YYYY-MM-DD / YYYY/MM/DD / YYYY.MM.DD)
+        const isoMatch = s.match(/\b([0-9OlI|]{4})[-\/.]([0-9OlI|]{1,2})[-\/.]([0-9OlI|]{1,2})\b/);
+        if (isoMatch) {
+          const date = toISODate(isoMatch[1], isoMatch[2], isoMatch[3]);
+          if (date) return date;
+        }
+
+        // Numeric slash/dash dates (only on labeled date lines)
+        if (allowNumericFallback) {
+          const numericMatch = s.match(/\b([0-9OlI|]{1,2})[-\/.]([0-9OlI|]{1,2})[-\/.]([0-9OlI|]{2,4})\b/);
+          if (numericMatch) {
+            const first = Number(cleanOcrDigits(numericMatch[1]));
+            const second = Number(cleanOcrDigits(numericMatch[2]));
+            if (first > 12 && second <= 12) return toISODate(numericMatch[3], second, first);
+            if (second > 12 && first <= 12) return toISODate(numericMatch[3], first, second);
+            return toISODate(numericMatch[3], first, second);
+          }
+        }
+
+        return null;
+      };
+
+      // 1. Labeled date lines
+      const lines = cleanText.split("\n").map(l => l.trim()).filter(Boolean);
+      const dateLabelRegex = /(?:payment\s*date|transaction\s*date|date\s*(?:&|and)?\s*time|date)\s*[:\-=#.]*\s*(.*)$/i;
+      const pureDateLabelRegex = /^(?:payment\s*date|transaction\s*date|date\s*(?:&|and)?\s*time|date)\s*[:\-=#.]*$/i;
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (pureDateLabelRegex.test(line) && lines[i + 1]) {
+          const found = scanSegmentForDate(lines[i + 1], true);
+          if (found) return found;
+        }
+        const match = line.match(dateLabelRegex);
+        if (match) {
+          const found =
+            scanSegmentForDate(match[1], true) ||
+            (lines[i + 1] ? scanSegmentForDate(lines[i + 1], true) : null);
+          if (found) return found;
+        }
+      }
+
+      // 2. Third fallback: whole-receipt scan (month-name with 4-digit year or ISO only)
+      return scanSegmentForDate(cleanText, false);
+    }
+
+    async function loadPropertyTabs() {
+      try {
+        const res = await fetch(`${GAS_WEB_APP_URL}?action=getTabs`);
+        const data = await res.json();
+        if (data.status === "success" && Array.isArray(data.tabs) && data.tabs.length > 0) {
+          const currentVal = propertySelect.value;
+          propertySelect.innerHTML = `<option value="">Select Property...</option>`;
+          data.tabs.forEach(tab => {
+            const opt = document.createElement("option");
+            opt.value = tab;
+            opt.textContent = tab;
+            propertySelect.appendChild(opt);
+          });
+          if (currentVal) propertySelect.value = currentVal;
+          renderPropertyTabs();
+        }
+      } catch (err) {
+        console.warn("Using default property tabs:", err);
+      }
+    }
+
+    function renderPropertyTabs() {
+      propertyTabs.replaceChildren();
+      Array.from(propertySelect.options).filter(option => option.value).forEach(option => {
+        const tab = document.createElement("button");
+        tab.type = "button";
+        tab.className = `property-tab rounded px-2.5 py-1 text-[10px] transition${option.value === propertySelect.value ? " active" : ""}`;
+        tab.textContent = option.textContent;
+        tab.setAttribute("aria-pressed", String(option.value === propertySelect.value));
+        tab.addEventListener("click", () => {
+          propertySelect.value = option.value;
+          propertySelect.dispatchEvent(new Event("change"));
+        });
+        propertyTabs.appendChild(tab);
+      });
+    }
+
+    renderPropertyTabs();
+
+    propertySelect.addEventListener("change", () => {
+      renderPropertyTabs();
+      if (propertySelect.value) {
+        fetchLedgerRecords(propertySelect.value);
+      } else {
+        recordCount.textContent = "No property selected";
+        ledgerFooter.textContent = "Waiting for a property selection";
+      }
+    });
+
+    document.getElementById("refreshLedgerBtn").addEventListener("click", () => {
+      if (propertySelect.value) {
+        fetchLedgerRecords(propertySelect.value);
+      }
+    });
+
+    ledgerSearch.addEventListener("input", filterLedgerRows);
+
+    function filterLedgerRows() {
+      const query = ledgerSearch.value.trim().toLowerCase();
+      const rows = Array.from(ledgerBody.querySelectorAll("tr")).filter(row => row.cells.length > 1);
+      let visibleCount = 0;
+      rows.forEach(row => {
+        const matches = row.textContent.toLowerCase().includes(query);
+        row.hidden = !matches;
+        if (matches) visibleCount++;
+      });
+      if (rows.length) {
+        ledgerFooter.textContent = query
+          ? `Showing ${visibleCount} of ${rows.length} records`
+          : `Showing ${rows.length} record${rows.length === 1 ? "" : "s"} for ${propertySelect.value}`;
+      }
+    }
+
+    async function fetchLedgerRecords(property) {
+      if (!GAS_WEB_APP_URL.startsWith("https://")) return;
+      ledgerBody.innerHTML = `<tr><td colspan="11" class="py-8 text-center text-slate-400">Loading ${escapeHtml(property)} records...</td></tr>`;
+      recordCount.textContent = "Loading records...";
+      ledgerFooter.textContent = `Loading ${property} records from Google Sheets`;
+      try {
+        const res = await fetch(`${GAS_WEB_APP_URL}?action=getRecords&property=${encodeURIComponent(property)}`);
+        const data = await res.json();
+        if (data.status === "success") {
+          renderLedger(data.records);
+        } else {
+          ledgerBody.innerHTML = `<tr><td colspan="11" class="py-8 text-center text-rose-500">${escapeHtml(data.message)}</td></tr>`;
+          recordCount.textContent = "Unable to load records";
+          ledgerFooter.textContent = "Google Sheets returned an error";
+        }
+      } catch (err) {
+        ledgerBody.innerHTML = `<tr><td colspan="11" class="py-8 text-center text-rose-500">Failed to load records.</td></tr>`;
+        recordCount.textContent = "Unable to load records";
+        ledgerFooter.textContent = "Check your connection and try again";
+      }
+    }
+
+    function renderCellDisplay(colKey, rawValue) {
+      if (colKey === "orNumber") {
+        return rawValue
+          ? `<span class="font-mono font-semibold text-slate-800">${escapeHtml(rawValue)}</span>`
+          : `<span class="text-slate-300 italic">Pending</span>`;
+      }
+      if (colKey === "dateOfPayment") {
+        return escapeHtml(normalizeDateValue(rawValue) || "-");
+      }
+      if (colKey === "totalAmount" || colKey === "amountPaid" || colKey === "balance") {
+        return formatPeso(rawValue);
+      }
+      return escapeHtml(rawValue || "-");
+    }
+
+    function applyBalanceStyle(td, balanceVal) {
+      td.classList.remove("text-rose-600", "text-slate-500");
+      td.classList.add(balanceVal > 0 ? "text-rose-600" : "text-slate-500");
+    }
+
+    function renderLedger(records) {
+      const cleanedRecords = (records || []).filter(r => !isHeaderOrEmptyRecord(r));
+      currentRecords = cleanedRecords.map(r => ({
+        ...r,
+        orNumber: String(r.orNumber || "").trim(),
+        dateOfPayment: normalizeDateValue(r.dateOfPayment),
+        totalAmount: parseMoney(r.totalAmount),
+        amountPaid: parseMoney(r.amountPaid),
+        balance: parseMoney(r.balance)
+      }));
+
+      if (currentRecords.length === 0) {
+        ledgerBody.innerHTML = `<tr><td colspan="11" class="py-10 text-center text-slate-400">No valid records found in this property tab yet.</td></tr>`;
+        recordCount.textContent = "0 payment records";
+        ledgerFooter.textContent = `No records found for ${propertySelect.value}`;
+        return;
+      }
+
+      ledgerBody.innerHTML = currentRecords.map((r, idx) => {
+        const balanceVal = parseMoney(r.balance);
+        return `
+          <tr class="hover:bg-slate-50" data-row-idx="${idx}" data-row-index="${r.rowIndex ?? (idx + 2)}">
+            <td class="editable-cell whitespace-nowrap px-3 py-2" data-col="orNumber">${renderCellDisplay("orNumber", r.orNumber)}</td>
+            <td class="editable-cell px-3 py-2 font-medium text-slate-800" data-col="name">${renderCellDisplay("name", r.name)}</td>
+            <td class="editable-cell px-3 py-2" data-col="unit">${renderCellDisplay("unit", r.unit)}</td>
+            <td class="editable-cell whitespace-nowrap px-3 py-2" data-col="dateOfPayment">${renderCellDisplay("dateOfPayment", r.dateOfPayment)}</td>
+            <td class="editable-cell whitespace-nowrap px-3 py-2" data-col="modeOfPayment">${renderCellDisplay("modeOfPayment", r.modeOfPayment)}</td>
+            <td class="editable-cell whitespace-nowrap px-3 py-2 font-mono text-[11px] text-blue-700" data-col="referenceNumber">${renderCellDisplay("referenceNumber", r.referenceNumber)}</td>
+            <td class="editable-cell px-3 py-2" data-col="purpose">${renderCellDisplay("purpose", r.purpose)}</td>
+            <td class="editable-cell whitespace-nowrap px-3 py-2 text-right" data-col="totalAmount">${renderCellDisplay("totalAmount", r.totalAmount)}</td>
+            <td class="editable-cell whitespace-nowrap px-3 py-2 text-right font-semibold text-emerald-700" data-col="amountPaid">${renderCellDisplay("amountPaid", r.amountPaid)}</td>
+            <td class="whitespace-nowrap px-3 py-2 text-right font-semibold ${balanceVal > 0 ? 'text-rose-600' : 'text-slate-500'}" data-col="balance">${renderCellDisplay("balance", balanceVal)}</td>
+            <td class="editable-cell px-3 py-2 text-slate-500" data-col="remarks">${renderCellDisplay("remarks", r.remarks)}</td>
+          </tr>
+        `;
+      }).join("");
+
+      recordCount.textContent = `${currentRecords.length} payment record${currentRecords.length === 1 ? "" : "s"}`;
+      filterLedgerRows();
+    }
+
+    // Inline Cell Editing Handler
+    ledgerBody.addEventListener("click", (e) => {
+      const td = e.target.closest("td.editable-cell");
+      if (!td || td.classList.contains("editing") || td.classList.contains("saving")) return;
+
+      const tr = td.closest("tr");
+      const rowIdx = Number(tr.dataset.rowIdx);
+      const colKey = td.dataset.col;
+      const record = currentRecords[rowIdx];
+      if (!record) return;
+
+      const originalVal = record[colKey] ?? "";
+      td.classList.add("editing");
+
+      const input = document.createElement("input");
+      input.className = "cell-editor";
+      if (colKey === "totalAmount" || colKey === "amountPaid") {
+        input.type = "number";
+        input.step = "0.01";
+        input.classList.add("text-right");
+        input.value = parseMoney(originalVal).toFixed(2);
+      } else if (colKey === "dateOfPayment") {
+        input.type = "date";
+        input.value = normalizeDateValue(originalVal);
+      } else {
+        input.type = "text";
+        input.value = String(originalVal);
+        if (colKey === "orNumber") {
+          input.placeholder = "Enter OR #";
+          input.classList.add("font-mono", "uppercase");
+        }
+      }
+
+      td.innerHTML = "";
+      td.appendChild(input);
+      input.focus();
+      if (input.select) input.select();
+
+      let committed = false;
+
+      const finishEdit = async (save) => {
+        if (committed) return;
+        committed = true;
+
+        const rawInput = input.value;
+        td.classList.remove("editing");
+
+        if (!save) {
+          td.innerHTML = renderCellDisplay(colKey, originalVal);
+          return;
+        }
+
+        let nextVal = rawInput.trim();
+        if (colKey === "name" || colKey === "unit" || colKey === "referenceNumber" || colKey === "orNumber") {
+          nextVal = nextVal.toUpperCase();
+        } else if (colKey === "totalAmount" || colKey === "amountPaid") {
+          nextVal = parseMoney(nextVal);
+        }
+
+        if (String(nextVal) === String(originalVal)) {
+          td.innerHTML = renderCellDisplay(colKey, originalVal);
+          return;
+        }
+
+        record[colKey] = nextVal;
+        if (colKey === "totalAmount" || colKey === "amountPaid") {
+          const total = colKey === "totalAmount" ? nextVal : parseMoney(record.totalAmount);
+          const paid = colKey === "amountPaid" ? nextVal : parseMoney(record.amountPaid);
+          record.balance = Math.max(0, total - paid);
+          const balTd = tr.querySelector('td[data-col="balance"]');
+          if (balTd) {
+            balTd.textContent = formatPeso(record.balance);
+            applyBalanceStyle(balTd, record.balance);
+          }
+        }
+
+        td.innerHTML = renderCellDisplay(colKey, nextVal);
+
+        if (!propertySelect.value || !GAS_WEB_APP_URL.startsWith("https://")) {
+          cellSaveStatus.textContent = "Updated locally";
+          return;
+        }
+
+        td.classList.add("saving");
+        cellSaveStatus.textContent = "Saving cell...";
+        cellSaveStatus.className = "text-[10px] text-amber-600 font-medium";
+
+        try {
+          const res = await fetch(GAS_WEB_APP_URL, {
+            method: "POST",
+            body: JSON.stringify({
+              action: "updateCell",
+              property: propertySelect.value,
+              rowIndex: Number(tr.dataset.rowIndex),
+              colKey,
+              value: nextVal
+            })
+          });
+          const result = await res.json();
+          if (result.status === "success") {
+            if (result.value !== undefined) {
+              record[colKey] = result.value;
+              td.innerHTML = renderCellDisplay(colKey, result.value);
+            }
+            if (result.balance !== null && result.balance !== undefined) {
+              record.balance = parseMoney(result.balance);
+              const balTd = tr.querySelector('td[data-col="balance"]');
+              if (balTd) {
+                balTd.textContent = formatPeso(record.balance);
+                applyBalanceStyle(balTd, record.balance);
+              }
+            }
+            cellSaveStatus.textContent = "Saved to Sheet";
+            cellSaveStatus.className = "text-[10px] text-emerald-600 font-medium";
+          } else {
+            cellSaveStatus.textContent = "Save failed";
+            cellSaveStatus.className = "text-[10px] text-rose-600 font-medium";
+          }
+        } catch (err) {
+          cellSaveStatus.textContent = "Sync error";
+          cellSaveStatus.className = "text-[10px] text-rose-600 font-medium";
+        } finally {
+          td.classList.remove("saving");
+        }
+      };
+
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          finishEdit(true);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          finishEdit(false);
+        }
+      });
+
+      input.addEventListener("blur", () => {
+        finishEdit(true);
+      });
+    });
+
+    paymentForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!GAS_WEB_APP_URL.startsWith("https://")) {
+        showAlert("Please paste your deployed Google Apps Script Web App URL in the code first.", "error");
+        return;
+      }
+
+      const submittedProperty = propertySelect.value;
+      const payload = {
+        property: submittedProperty,
+        orNumber: "",
+        name: nameInput.value,
+        unit: unitInput.value,
+        dateOfPayment: dateInput.value,
+        modeOfPayment: modeInput.value,
+        referenceNumber: refInput.value,
+        purpose: purposeInput.value,
+        totalAmount: totalAmountInput.value,
+        amountPaid: amountPaidInput.value,
+        remarks: remarksInput.value
+      };
+
+      submitBtn.disabled = true;
+      submitBtn.innerHTML = `<span>Saving & Validating...</span>`;
+      alertBox.classList.add("hidden");
+
+      try {
+        const res = await fetch(GAS_WEB_APP_URL, {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        const result = await res.json();
+
+        if (result.status === "success") {
+          clearFormFields(true);
+          showAlert(`Saved! Remaining Balance: ₱${parseMoney(result.balance).toFixed(2)}`, "success");
+          fetchLedgerRecords(submittedProperty);
+        } else if (result.status === "duplicate") {
+          showAlert(`Validation Blocked: ${result.message}`, "warning");
+        } else {
+          showAlert(`Error: ${result.message}`, "error");
+        }
+      } catch (err) {
+        showAlert("Network error communicating with Google Apps Script.", "error");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = `<span>Validate & Save Payment</span><svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>`;
+      }
+    });
+
+    document.getElementById("resetFormBtn").addEventListener("click", () => {
+      clearFormFields(false);
+      alertBox.classList.add("hidden");
+    });
+
+    function showAlert(msg, type) {
+      alertBox.textContent = msg;
+      alertBox.classList.remove("hidden", "bg-emerald-50", "text-emerald-800", "border-emerald-200", "bg-amber-50", "text-amber-800", "border-amber-200", "bg-rose-50", "text-rose-800", "border-rose-200");
+      alertBox.classList.add("border");
+      if (type === "success") {
+        alertBox.classList.add("bg-emerald-50", "text-emerald-800", "border-emerald-200");
+      } else if (type === "warning") {
+        alertBox.classList.add("bg-amber-50", "text-amber-800", "border-amber-200");
+      } else {
+        alertBox.classList.add("bg-rose-50", "text-rose-800", "border-rose-200");
+      }
+    }
+  </script>
+</body>
+</html>
